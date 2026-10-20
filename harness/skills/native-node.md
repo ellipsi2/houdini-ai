@@ -30,8 +30,22 @@ HDK DSO workflow (verified on this machine 2026-10-20 unless marked):
 - Verify: houdini_exec `hou.hscript("dsoinfo")[0]` lists it, houdini_find_types finds the type, create
   the node in a probe and houdini_inspect it.
 
-Porting the user's 21.0 plugins (they fail in 22.0 with "(127) ... procedure not found" because DSOs
-are major-version-locked): rebuild each against 22.0 with its own CMake (houdini_build_plugin with
-the absolute project path; set INSTDIR / install target to the package dso folder or
-Documents\houdini22.0\dso as the user prefers), fix API changes using hdk/_h_d_k__changes_22_0, and
-re-check the user's HDK rules in skill vrchat-pipeline. Source locations: research\workspace_hdk.md.
+Porting the user's 21.0 plugins. Each installed DLL embeds a 21.0.x VERSION string; they fail in 22.0
+with "(127) ... procedure not found" (DSOs are major-version-locked). Sources (research\workspace_hdk.md),
+all under J:\Models\@NewWorkspace:
+  SOP_ShellWeightSync -> cloth_03\shell_weight_sync      Picoweight -> cloth_02\houdini_picoweight
+  MochiFitterHDK (+ older SOP_MochiFitter?) -> Avatars\mochifitter
+  SOP_BakeryBridge -> world-tepo\hdk_unity_bakery_interfaces\hdk
+  SOP_CaptureRenamer -> cloth_02\houdini_capturerenamer  SOP_UVCopyByTopology -> hdk_uv_copy_by_topology
+  SOP_VRCConstraint -> cloth_03\houdini_vrcconstraint    SOP_Gemstone, SOP_TextureTransfer -> source MISSING
+Steps, per plugin:
+- Ask before editing the user's project; prefer a copy under native\ if they want the original kept.
+- 22.0's HoudiniConfig.cmake adds /std:c++20 to every target. Remove the projects' own C++17 pins
+  (shell_weight_sync CMAKE_CXX_STANDARD 17, picoweight cxx_std_17, picopainter) so they do not fight it.
+- Replace hard-coded houdini21.0 paths (picoweight copies its viewer-state .ui to
+  Documents\houdini21.0\config\Applications; uv_copy last installed to %USERPROFILE%\houdini21.0\dso).
+- Old CMake files pin HFS=C:/houdini, a junction to the Steam Houdini Indie folder, so it now means 22.0.
+- Build with houdini_build_plugin project=<absolute path>; fix compile errors with
+  hdk/_h_d_k__changes_22_0 and the headers. A DLL loaded by the running Houdini is locked: the old 21.0
+  copies in Documents\houdini22.0\dso fail to load, so they are not locked, but a freshly loaded rebuild is.
+- Re-check the user's HDK rules in skill vrchat-pipeline before changing their logic.
