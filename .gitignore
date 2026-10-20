@@ -4,3 +4,5 @@ knowledge/corpus/
 # trajectories hold the user's scene code; improvement workspaces are scratch
 logs/
 improve_runs/
+# oh-my-claudecode runtime state
+.omc/
