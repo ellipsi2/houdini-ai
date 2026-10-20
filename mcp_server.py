@@ -623,7 +623,8 @@ def run_tool(name, args):
         with open(os.path.join(HERE, "houdini_tools.py"), encoding="utf8") as fp:
             src = fp.read()
         r = call(args["code"], args.get("pid"), args.get("timeout", 600), evidence=src + "\n" + args["evidence"])
-        return text(json.dumps(r, indent=1, ensure_ascii=False), not r.get("ok") or not r.get("reverted"))
+        return text(json.dumps(r, indent=1, ensure_ascii=False),
+                    not r.get("ok") or not r.get("reverted") or "evidence_error" in r)
     if name == "houdini_skill":
         sk = skills()
         if args["name"] not in sk:

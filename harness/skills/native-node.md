@@ -20,10 +20,12 @@ HDK DSO workflow (verified on this machine 2026-10-20 unless marked):
   .proto.h headers generated automatically, compiler = the MSVC that `hcustom --output_msvcdir`
   picks (VS 2022, MSVC 14.42 / cl 19.42, same as Houdini 22.0.466's build; hcustom allows 19.00-19.59).
   SOP_Star sample built in ~20 s. The DLL lands in G:\Dev\HoudiniAI\houdini\dso.
-- Loading (UNVERIFIED on this build until first use; record what happens):
-  * at startup from HOUDINI_DSO_PATH; the package's houdini\dso is expected to be on it through @/dso;
-  * at runtime: hou.sopNodeTypeCategory().loadDSO(path) (22.0 docs: hom/hou/OpNodeTypeCategory; use the
-    matching category object for other contexts).
+- Loading:
+  * at startup from HOUDINI_DSO_PATH (defaults to HOUDINI_PATH/dso, so the package's houdini\dso and
+    Documents\houdini22.0\dso are searched; the 7 ported user plugins loaded this way, 2026-10-20);
+  * at runtime, no restart: hou.sopNodeTypeCategory().loadDSO(path) (docs hom/hou/OpNodeTypeCategory; use
+    the matching category object for other contexts). Verified 2026-10-20: SOP_Star built, loaded from a
+    scratch path, hdk_star registered and cooked (10 points) in the running session.
   A DLL loaded by Houdini stays loaded and locked: to iterate without a restart, build under a new
   project name AND a new operator name (two registrations of one name conflict); otherwise ask the user
   to restart Houdini.
