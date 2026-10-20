@@ -12,6 +12,7 @@ import os
 import socket
 import sys
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -211,6 +212,28 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
     },
     {
+        "name": "houdini_build_plugin",
+        "description": (
+            "Compile a native HDK C++ plugin (custom SOP/DOP/LOP/VOP/ROP/HOM extension...) with the MSVC toolset "
+            "Houdini's hcustom selects (ABI-compatible) via the official toolkit CMake. `project` is a folder name "
+            "under native/ (sources *.C/*.cpp/*.h; a CMakeLists from native/CMakeLists.template.txt is added if "
+            "missing; DLL installed to the houdini_ai package dso folder) or an absolute path to an existing CMake "
+            "project. Houdini loads DSOs at startup; a running session can load a new one with "
+            "hou.<context>NodeTypeCategory().loadDSO(path). A DLL a running Houdini has loaded is locked and "
+            "cannot be replaced: rebuild under a new project and operator name, or after a restart. For code that "
+            "changes often, prototype with inlinecpp (skill native-node)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string"},
+                "config": {"type": "string", "enum": ["Release", "RelWithDebInfo", "Debug"], "default": "Release"},
+                "clean": {"type": "boolean", "default": False},
+            },
+            "required": ["project"],
+        },
+    },
+    {
         "name": "houdini_image",
         "description": "Return an image file from disk (e.g. a render Houdini wrote) so it can be viewed.",
         "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
@@ -337,22 +360,36 @@ def find_hfs():
 _docs = {}
 
 
+SAMPLE_EXT = (".C", ".cpp", ".h", ".py", ".vfl", ".txt", ".TXT", ".json", ".ui", ".sh")
+
+
 def docs():
-    """Every help page: .txt in help/*.zip (key <zip>/<path>) and loose help/<dir>/**.txt
-    (key <dir>/<path>), except third-party license texts."""
+    """Every documentation page, in a fixed order:
+      <zip>/<path>        .txt in $HFS/houdini/help/*.zip
+      <dir>/<path>        loose $HFS/houdini/help/<dir>/**.txt (third-party licenses/ skipped)
+      hdk/<page>          HDK guide pages fetched by knowledge/fetch_hdk.py
+      hdk_samples/<path>  official HDK sample sources in $HFS/toolkit/samples (key keeps the extension)"""
     if not _docs:
-        help_dir = os.path.join(find_hfs(), "houdini", "help")
+        hfs = find_hfs()
+        help_dir = os.path.join(hfs, "houdini", "help")
         for z in sorted(glob.glob(os.path.join(help_dir, "*.zip"))):
             book = os.path.splitext(os.path.basename(z))[0]
             with zipfile.ZipFile(z) as zf:
-                for n in zf.namelist():
+                for n in sorted(zf.namelist()):
                     if n.endswith(".txt"):
                         _docs["%s/%s" % (book, n[:-4])] = zf.read(n).decode("utf8", "replace")
-        for path in glob.glob(os.path.join(help_dir, "*", "**", "*.txt"), recursive=True):
-            rel = os.path.relpath(path, help_dir).replace(os.sep, "/")
-            if not rel.startswith("licenses/"):
+        loose = sorted(glob.glob(os.path.join(help_dir, "*", "**", "*.txt"), recursive=True))
+        hdk = sorted(glob.glob(os.path.join(KNOWLEDGE, "hdk", "*.txt")))
+        samples = sorted(p for p in glob.glob(os.path.join(hfs, "toolkit", "samples", "**", "*"), recursive=True)
+                         if p.endswith(SAMPLE_EXT) or os.path.basename(p) == "CMakeLists.txt")
+        for paths, root, prefix, strip in ((loose, help_dir, "", True), (hdk, os.path.join(KNOWLEDGE, "hdk"), "hdk/", True),
+                                           (samples, os.path.join(hfs, "toolkit", "samples"), "hdk_samples/", False)):
+            for path in paths:
+                rel = os.path.relpath(path, root).replace(os.sep, "/")
+                if rel.startswith("licenses/") or not os.path.isfile(path):
+                    continue
                 with open(path, encoding="utf8", errors="replace") as fp:
-                    _docs[rel[:-4]] = fp.read()
+                    _docs[prefix + (rel[:-4] if strip else rel)] = fp.read()
     return _docs
 
 
@@ -520,7 +557,66 @@ def improve_after_exit():
         subprocess.Popen(cmd, cwd=HERE, stdout=out, stderr=out, creationflags=flags)
 
 
+NATIVE = os.path.join(HERE, "native")
+DSO_DIR = os.path.join(HERE, "houdini", "dso")
+NO_WINDOW = 0x08000000
+
+
+def msvc_dir(hfs):
+    """The MSVC toolset hcustom picks for this Houdini build (its compiler range is ABI-compatible)."""
+    p = subprocess.run([os.path.join(hfs, "bin", "hcustom.exe"), "--output_msvcdir"], capture_output=True,
+                       text=True, creationflags=NO_WINDOW)
+    m = re.search(r"MSVCDir\s*=\s*(.+)", p.stdout)
+    if not m:
+        raise RuntimeError("hcustom --output_msvcdir gave no MSVCDir: %s %s" % (p.stdout, p.stderr))
+    return m.group(1).strip()
+
+
+def build_plugin(args):
+    hfs = find_hfs()
+    proj = args["project"]
+    src = proj if os.path.isabs(proj) else os.path.join(NATIVE, proj)
+    if not os.path.isdir(src):
+        return text("no project folder %s" % src, True)
+    if not os.path.exists(os.path.join(src, "CMakeLists.txt")):
+        shutil.copy(os.path.join(NATIVE, "CMakeLists.template.txt"), os.path.join(src, "CMakeLists.txt"))
+    msvc = msvc_dir(hfs)  # .../Microsoft Visual Studio/<ver>/<edition>/VC/Tools/MSVC/<toolset>
+    vs_root = os.path.normpath(os.path.join(msvc, "..", "..", "..", ".."))
+    cmake = os.path.join(vs_root, "Common7", "IDE", "CommonExtensions", "Microsoft", "CMake", "CMake", "bin", "cmake.exe")
+    gen = {"2022": "Visual Studio 17 2022", "18": "Visual Studio 18 2026"}.get(os.path.basename(os.path.dirname(vs_root)))
+    if not os.path.exists(cmake) or gen is None:
+        return text("CMake / generator not found for MSVC at %s" % msvc, True)
+    build = os.path.join(src, "build")
+    if args.get("clean"):
+        shutil.rmtree(build, ignore_errors=True)
+    os.makedirs(DSO_DIR, exist_ok=True)
+    env = dict(os.environ, HFS=hfs)
+    cfg = args.get("config", "Release")
+    # The VS instance that owns hcustom's MSVCDir builds with its default toolset, i.e. that MSVCDir.
+    steps = [[cmake, "-S", src, "-B", build, "-G", gen, "-A", "x64", "-DHAI_DSO_DIR=" + DSO_DIR.replace("\\", "/")],
+             [cmake, "--build", build, "--config", cfg, "--", "/nologo", "/v:minimal", "/nodeReuse:false"]]
+    log_lines = []
+    for cmd in steps:
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf8", errors="replace", env=env,
+                           creationflags=NO_WINDOW, timeout=1800)
+        out = p.stdout + p.stderr
+        log_lines += [l for l in out.splitlines() if re.search(r"error|warning C|-> |CMake Error|LNK", l)]
+        if p.returncode:
+            msg = "\n".join(log_lines[-80:]) or out[-6000:]
+            if "LNK1104" in out or "LNK1168" in out:
+                msg += ("\n\nThe DLL is locked, most likely loaded by a running Houdini. Rebuild after the user "
+                        "restarts Houdini, or build under a new project name.")
+            return text("build failed (%s):\n%s" % (os.path.basename(cmd[1]) if cmd[1] != "--build" else "build", msg), True)
+    built = [l.split("-> ", 1)[1].strip() for l in log_lines if "-> " in l]
+    return text("built: %s\nwarnings/errors:\n%s\n\nLoad it: hou.<context>NodeTypeCategory().loadDSO(path) in the running "
+                "session (first load of this DLL only), or after the user restarts Houdini. Verify with "
+                "hou.hscript('dsoinfo') and houdini_find_types." % (
+                    built, "\n".join(l for l in log_lines if "-> " not in l)[-4000:] or "-"))
+
+
 def run_tool(name, args):
+    if name == "houdini_build_plugin":
+        return build_plugin(args)
     if name == "houdini_knowledge":
         return knowledge_tool(args)
     if name == "houdini_probe":

@@ -1,0 +1,27 @@
+# houdini-ai native plugin project (copied into native/<name>/CMakeLists.txt by houdini_build_plugin).
+# Builds every .C/.cpp in this folder into <name>.dll, generates .proto.h headers for sources that
+# include one (embedded DS file, see toolkit/samples/SOP/SOP_Star), and installs the DLL into
+# HAI_DSO_DIR (the houdini_ai package's dso folder, on HOUDINI_DSO_PATH). Houdini loads it at startup.
+cmake_minimum_required( VERSION 3.17 )
+get_filename_component( HAI_NAME "${CMAKE_CURRENT_SOURCE_DIR}" NAME )
+project( ${HAI_NAME} CXX )
+
+list( APPEND CMAKE_PREFIX_PATH "$ENV{HFS}/toolkit/cmake" )
+find_package( Houdini REQUIRED )
+
+file( GLOB HAI_SOURCES CONFIGURE_DEPENDS *.C *.cpp *.h )
+set( HAI_PROTO_SOURCES "" )
+foreach( src ${HAI_SOURCES} )
+    file( STRINGS "${src}" hits REGEX "\\.proto\\.h" )
+    if ( hits )
+        list( APPEND HAI_PROTO_SOURCES "${src}" )
+    endif ()
+endforeach ()
+if ( HAI_PROTO_SOURCES )
+    houdini_generate_proto_headers( FILES ${HAI_PROTO_SOURCES} )
+endif ()
+
+add_library( ${HAI_NAME} SHARED ${HAI_SOURCES} )
+target_link_libraries( ${HAI_NAME} Houdini )
+target_include_directories( ${HAI_NAME} PRIVATE ${CMAKE_CURRENT_BINARY_DIR} )
+houdini_configure_target( ${HAI_NAME} INSTDIR "${HAI_DSO_DIR}" )

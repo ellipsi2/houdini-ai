@@ -1,10 +1,9 @@
 """Build knowledge/corpus/leaves.jsonl: every Houdini doc page, split into leaves.
 
-Sources (all from the installed Houdini, nothing guessed):
-  1. every .txt in $HFS/houdini/help/*.zip            key: <zip>/<path>
-  2. every loose .txt under $HFS/houdini/help/<dir>/  key: <dir>/<path>   (licenses/ skipped:
-     third-party legal texts, not Houdini documentation)
-  3. embedded help of every HDA node type installed in the live session that has no page in
+Sources (nothing guessed):
+  1. mcp_server.docs(): every .txt in $HFS/houdini/help/*.zip, loose help txt (third-party
+     licenses/ skipped), the HDK guide (knowledge/fetch_hdk.py) and $HFS/toolkit/samples sources
+  2. embedded help of every HDA node type installed in the live session that has no page in
      (1) -- third-party and user HDAs                key: hda/<Category>/<type>
 A page over LEAF_MAX bytes is split at its section headings into several leaves in a row.
 
@@ -15,14 +14,12 @@ import json
 import os
 import re
 import sys
-import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import mcp_server  # noqa: E402
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "corpus")
 LEAF_MAX = 12000
-SKIP_DIRS = {"licenses"}
 DOC_DIR = {"Object": "obj", "Driver": "out", "Cop2": "cop2", "CopNet": "copnet", "Manager": "mgr",
            "Director": "dir", "Vop": "vop", "VopNet": "vex"}  # same as houdini_tools._HAI_DOC_DIR
 
@@ -42,26 +39,6 @@ for _cn, _cat in hou.nodeTypeCategories().items():
             _rows.append((_cn, _n, _d.libraryFilePath(), _t.description(), _h))
 _rows
 '''
-
-
-def pages(hfs):
-    help_dir = os.path.join(hfs, "houdini", "help")
-    for z in sorted(f for f in os.listdir(help_dir) if f.endswith(".zip")):
-        with zipfile.ZipFile(os.path.join(help_dir, z)) as zf:
-            for n in sorted(zf.namelist()):
-                if n.endswith(".txt"):
-                    yield "%s/%s" % (z[:-4], n[:-4]), zf.read(n).decode("utf8", "replace")
-    for d in sorted(os.listdir(help_dir)):
-        full = os.path.join(help_dir, d)
-        if d in SKIP_DIRS or not os.path.isdir(full):
-            continue
-        for root, _, files in os.walk(full):
-            for f in sorted(files):
-                if f.endswith(".txt"):
-                    p = os.path.join(root, f)
-                    rel = os.path.relpath(p, help_dir).replace(os.sep, "/")[:-4]
-                    with open(p, encoding="utf8", errors="replace") as fp:
-                        yield rel, fp.read()
 
 
 def hda_pages(docs):
@@ -108,10 +85,9 @@ def split(text):
 
 
 def main():
-    hfs = mcp_server.find_hfs()
-    docs = mcp_server.docs()
+    docs = mcp_server.docs()  # help zips, loose help txt, HDK guide, HDK samples (see its docstring)
     os.makedirs(OUT, exist_ok=True)
-    srcs = list(pages(hfs))
+    srcs = list(docs.items())
     srcs += list(hda_pages(docs))
     i = 0
     with open(os.path.join(OUT, "leaves.jsonl"), "w", encoding="utf8") as fp:
