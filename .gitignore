@@ -1,0 +1,6 @@
+__pycache__/
+# rebuilt from the Houdini install by knowledge/build_corpus.py
+knowledge/corpus/
+# trajectories hold the user's scene code; improvement workspaces are scratch
+logs/
+improve_runs/

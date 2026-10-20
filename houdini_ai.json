@@ -1,0 +1,6 @@
+{
+    "env": [
+        { "HOUDINI_AI_ROOT": "G:/Dev/HoudiniAI" }
+    ],
+    "hpath": "$HOUDINI_AI_ROOT/houdini"
+}
