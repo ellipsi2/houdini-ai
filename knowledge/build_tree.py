@@ -30,12 +30,13 @@ NODES = os.path.join(TREE_DIR, "nodes.jsonl")
 VIEW = os.path.join(TREE_DIR, "view.json")
 FAILED = os.path.join(TREE_DIR, "failed.jsonl")
 LIMIT = 512
+TARGET = 470        # the ruler the model sees; it overshoots by ~10%, landing near LIMIT
 HARD = 600            # a few bytes over is fine; above this the line is retried
 VIEW_BYTES = 96_000
 LEAF_BATCH_BYTES = 60_000
 LEAF_BATCH_MAX = 20
 MERGE_BATCH = 30
-RULER = "-" * LIMIT
+RULER = "-" * TARGET
 
 SYSTEM = """\
 You write the documentation memory of an agent that operates SideFX Houdini 22.0 for a user. The
@@ -113,7 +114,7 @@ def ask_lines(task, items, tries=3):
             break
         fix = ["Too long: these lines are over the %d-byte limit. Write each whole line again for the "
                "same input, cutting just enough of the least valuable items to fit before the cut "
-               "mark. Limit ruler:\n%s\n" % (LIMIT, RULER)]
+               "mark. Limit ruler:\n%s\n" % (TARGET, RULER)]
         for k, v in long.items():
             head = v.encode()[:LIMIT].decode("utf8", "ignore")
             fix.append("<item id=%s bytes=%d>\n<input>\n%s\n</input>\n<your_line>\n%s| ← LIMIT\n</your_line>\n</item>"
@@ -135,7 +136,7 @@ def leaf_task(batch, leaves):
         parts.append("<page id=%d>\n%s\n</page>" % (i, body))
     task = ("Compression: compress each <page> below into one line of at most %d bytes (about 70 "
             "words), the length of this ruler:\n%s\nReturn one line per page id.\n\n%s"
-            % (LIMIT, RULER, "\n\n".join(parts)))
+            % (TARGET, RULER, "\n\n".join(parts)))
     return task, items
 
 
@@ -154,7 +155,7 @@ def merge_task(level, batch, nodes, span_keys):
             "(about 70 words), the length of this ruler:\n%s\n<detail> holds the lines a and b were "
             "made from, in more detail: take details from there too. Keep the names that let the "
             "agent know which pages are inside. Return one line per pair id.\n\n%s"
-            % (LIMIT, RULER, "\n\n".join(parts)))
+            % (TARGET, RULER, "\n\n".join(parts)))
     return task, items
 
 
@@ -184,20 +185,30 @@ def run_batches(jobs, nodes, level, workers):
 
 def build(workers):
     os.makedirs(TREE_DIR, exist_ok=True)
-    with open(LEAVES, "rb") as fp:
-        raw = fp.read()
-    digest = hashlib.sha256(raw).hexdigest()
-    stamp = os.path.join(TREE_DIR, "corpus.sha256")
+    with open(LEAVES, encoding="utf8") as fp:
+        lines = fp.read().splitlines()
+    leaves = [json.loads(l) for l in lines]
+    nodes = load_nodes()
+    # The tree stays valid when leaves are only appended (e.g. HDA help added later): every node whose
+    # range ends inside the old corpus is unchanged; nodes reaching past it are dropped and rebuilt.
+    stamp = os.path.join(TREE_DIR, "corpus.json")
     if os.path.exists(stamp):
         with open(stamp) as fp:
-            if fp.read().strip() != digest:
-                raise SystemExit("corpus changed since this tree was started: node ids no longer match. "
-                                 "Move %s away to rebuild from scratch." % TREE_DIR)
-    else:
-        with open(stamp, "w") as fp:
-            fp.write(digest)
-    leaves = [json.loads(l) for l in raw.decode("utf8").splitlines()]
-    nodes = load_nodes()
+            old = json.load(fp)
+        n = old["n"]
+        if len(lines) < n or hashlib.sha256("\n".join(lines[:n]).encode()).hexdigest() != old["prefix_sha"]:
+            raise SystemExit("corpus changed (not just appended) since this tree was started: node ids no longer "
+                             "match. Move %s away to rebuild from scratch." % TREE_DIR)
+        if len(lines) > n:
+            keep = {k: v for k, v in nodes.items() if (k[1] + 1) << k[0] <= n}
+            print("corpus grew %d -> %d leaves: dropping %d edge nodes" % (n, len(lines), len(nodes) - len(keep)))
+            with open(NODES + ".tmp", "w", encoding="utf8") as fp:
+                for (l, i), t in keep.items():
+                    fp.write(json.dumps({"l": l, "i": i, "text": t}, ensure_ascii=False) + "\n")
+            os.replace(NODES + ".tmp", NODES)
+            nodes = keep
+    with open(stamp, "w") as fp:
+        json.dump({"n": len(lines), "prefix_sha": hashlib.sha256("\n".join(lines).encode()).hexdigest()}, fp)
     counts = [len(leaves)]
     while counts[-1] > 1:
         counts.append((counts[-1] + 1) // 2)
@@ -212,7 +223,7 @@ def build(workers):
         i = lf["i"]
         if (0, i) in nodes:
             continue
-        if nbytes(lf["text"]) <= LIMIT:
+        if lf["parts"] == 1 and nbytes(lf["text"]) <= LIMIT:  # a whole short page is its own line
             save(nodes, 0, i, lf["text"])
         else:
             todo.append(i)

@@ -7,3 +7,4 @@ improve_runs/
 # oh-my-claudecode runtime state
 .omc/
 knowledge/hdk/
+knowledge/tree_build.log
