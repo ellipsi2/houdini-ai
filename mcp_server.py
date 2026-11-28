@@ -212,6 +212,24 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
     },
     {
+        "name": "houdini_record_lesson",
+        "description": (
+            "Save one lesson this task proved, so houdini_lessons returns it in later tasks. Record it as soon as "
+            "the evidence is in hand, one call per lesson. Too generic never helps ('be careful with parms'); too "
+            "specific never fires again ('the box was 2 units')."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "cue": {"type": "string", "description": "The shape of situation the lesson applies to."},
+                "lesson": {"type": "string", "description": "What to do, stated so it can be applied and checked."},
+                "evidence": {"type": "string", "description": "What you observed that proves it: the error text, the check that passed."},
+                "confidence": {"type": "string", "description": "e.g. high (reproduced), medium (seen once), low (inferred)."},
+            },
+            "required": ["cue", "lesson", "evidence", "confidence"],
+        },
+    },
+    {
         "name": "houdini_build_plugin",
         "description": (
             "Compile a native HDK C++ plugin (custom SOP/DOP/LOP/VOP/ROP/HOM extension...) with the MSVC toolset "
@@ -499,18 +517,39 @@ def knowledge_tool(args):
     return text("\n".join(tree_line(ll, ii) for ll, ii in level))
 
 
-def lessons_tool(args):
+LESSON_FIELDS = ("cue", "lesson", "evidence", "confidence")
+
+
+def lesson_rows():
     path = os.path.join(HARNESS, "library", "experience.jsonl")
-    rows = []
-    if os.path.exists(path):
-        with open(path, encoding="utf8") as fp:
-            rows = [json.loads(line) for line in fp if line.strip()]
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf8") as fp:
+        return [json.loads(line) for line in fp if line.strip()]
+
+
+def record_lesson_tool(args):
+    row = {k: " ".join(str(args.get(k, "")).split()) for k in LESSON_FIELDS}
+    missing = [k for k in LESSON_FIELDS if not row[k]]
+    if missing:
+        return text("not saved, empty: %s" % ", ".join(missing), True)
+    if any(r.get("cue") == row["cue"] and r.get("lesson") == row["lesson"] for r in lesson_rows()):
+        return text("already recorded")
+    row.update(date=time.strftime("%Y-%m-%d"), run=RUN_ID)
+    os.makedirs(os.path.join(HARNESS, "library"), exist_ok=True)
+    with open(os.path.join(HARNESS, "library", "experience.jsonl"), "a", encoding="utf8") as fp:
+        fp.write(json.dumps(row, ensure_ascii=False) + "\n")
+    return text("saved lesson %d" % len(lesson_rows()))
+
+
+def lessons_tool(args):
+    rows = lesson_rows()
     if not rows:
         return text("no lessons recorded yet")
     words = set(re.findall(r"\w+", args.get("query", "").lower()))
     scored = sorted(rows, key=lambda r: -len(words & set(re.findall(r"\w+", (r.get("cue", "") + " " + r.get("lesson", "")).lower()))))
     return text("\n\n".join("cue: %(cue)s\nlesson: %(lesson)s\nevidence: %(evidence)s\nconfidence: %(confidence)s" % {
-        k: r.get(k, "") for k in ("cue", "lesson", "evidence", "confidence")} for r in scored[:12]))
+        k: r.get(k, "") for k in LESSON_FIELDS} for r in scored[:12]))
 
 
 def hints_for(result_text):
@@ -632,6 +671,8 @@ def run_tool(name, args):
         return text(sk[args["name"]][1])
     if name == "houdini_lessons":
         return lessons_tool(args)
+    if name == "houdini_record_lesson":
+        return record_lesson_tool(args)
     if name == "houdini_find_types":
         return tools_call("_hai_find_types(%r, %r, %r, %r)" % (
             args["query"], args.get("category"), args.get("limit", 40), args.get("include_hidden", False)), args.get("pid"))
